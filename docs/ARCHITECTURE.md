@@ -1,6 +1,152 @@
 # Architecture
 
-Status: draft, written before any code. Where this document and an ADR disagree, the ADR wins and this document gets fixed.
+This document has two parts.
+
+- **Part 1, as built** describes the code on `main` today: what lives where, how the main operations flow through real files, the data shapes and the dependencies. It was written from the code on 2026-11-23. When it disagrees with the code, the code is right and this part gets fixed.
+- **Part 2, the design** is the original architecture, written before the code. It is still the target, and its rules (performance budgets, the core editing rule, privacy, export behaviour) are requirements. Much of it (the server, accounts, teams, sharing) is not built yet. Where Part 2 and an ADR disagree, the ADR wins and Part 2 gets fixed.
+
+For a reading order see [TOUR.md](TOUR.md); for step-by-step changes see [HOWTO.md](HOWTO.md); for where the project stands see [../STATUS.md](../STATUS.md).
+
+# Part 1: As built
+
+## What the app does
+
+Pagework is a screenplay editor that runs in the browser: the writer works on a formatted script page, Final Draft style, while the text underneath is plain [Fountain](https://fountain.io). The same parser and pagination engine run in the editor and in the PDF exporter, so the page breaks, (MORE) and (CONT'D) on screen are exactly those in the exported PDF. Today it is a static web app (scripts live in the writer's files and in the browser's own storage, nothing is sent anywhere) plus a command-line exporter; the self-hosted server is the next milestone.
+
+## Directory map
+
+A pnpm workspace (`pnpm-workspace.yaml`): four libraries in `packages/`, two programs in `apps/`, and data in `templates/` and `fixtures/`.
+
+```
+packages/fountain   text  → Element[]        (parser; no DOM, no Node APIs)
+packages/templates  YAML  → Template         (schema, loader, extends, units → points)
+packages/layout     Element[] + Template → PageModel   (pagination; pure functions)
+packages/pdf        PageModel + fonts    → PDF bytes   (pdf-lib + fontkit)
+apps/cli            pagework export / pagework parse   (Node)
+apps/web            the browser editor                 (Svelte 5 + CodeMirror 6)
+templates/          the built-in templates as YAML
+fixtures/           reference inputs and expected outputs for tests
+```
+
+Imports only go down this list's arrows: `fountain` ← `layout` ← `pdf`, `templates` ← `layout`, and the apps use the packages. Packages never import from apps. The packages must run unchanged in the browser and in Node ([ADR 0003](adr/0003-typescript-end-to-end.md)), which is why `tsconfig.base.json` sets `"types": []` (no Node or DOM globals unless a package opts in).
+
+| Path | What it holds | Why it is there |
+|---|---|---|
+| `packages/fountain/src/` | `parse.ts` (whole-script parser), `incremental.ts` (re-parse only around an edit), `lines.ts` (split into logical lines, hiding notes and boneyard), `emphasis.ts` (`*italic*`, `**bold**`, `_underline_`), `markers.ts` + `import.ts` (recognise and strip typed (MORE)/(CONT'D)), `debug.ts` (line-by-line type listing for `pagework parse`), `elements.ts` (the output types) | One parser for every consumer. Its output models screenwriting concepts, not Fountain syntax |
+| `packages/templates/` | `schema.json` (JSON Schema for a template file), `src/loader.ts` (parse YAML, validate, resolve `extends`, convert lengths to points), `src/types.ts` (the resolved `Template`) | Formats are data, not code ([ADR 0007](adr/0007-templates-as-data.md)) |
+| `packages/layout/src/` | `blocks.ts` (elements → printable blocks: wrapping, case, scene numbers, character-continued), `paginate.ts` (blocks → pages: breaks, (MORE)/(CONT'D), page numbers), `title.ts` (title page), `wrap.ts`, `fonts.ts` (character width), `text.ts` (draw pages as text for tests), `model.ts` (output types) | The single source of page breaks for the editor and the PDF |
+| `packages/pdf/` | `src/render.ts` (PageModel → PDF), `src/ttf.ts` (reads font metrics), `fonts/` (Courier Prime, four styles, with its OFL licence) | PDF output that runs in Node and the browser |
+| `apps/cli/src/` | `main.ts` (argument parsing, exit codes), `export.ts` (read file and templates, run the pipeline, write the PDF) | Export without a browser; also the reference for the committed sample PDFs |
+| `apps/web/src/` | `main.ts` + `App.svelte` (mount and screen layout), `components/` (toolbar, menus, navigator, status bar, dialogs), `editor/` (everything CodeMirror: parsing state, element-first editing, decorations, page edges, autocomplete), `files/` (open/save, drafts in IndexedDB, PDF and print), `lib/` (shared app state and helpers), `i18n/` (all interface text), `styles/` (design tokens and the page CSS) | The 0.2 editor |
+| `apps/web/build/` | `templates.ts` (Vite plugin: resolves `templates/` at build time into a virtual module), `headers.ts` (security headers and `_headers`), `bundle-size.ts` (JS budget check) | Keeps the YAML parser and schema validator out of the browser; makes the browser enforce "talks to its own server only" |
+| `apps/web/test/`, `apps/web/e2e/` | Unit tests (Vitest, in Node) and browser tests (Playwright) | |
+| `templates/` | `base/screenplay.yaml` (shared rules), `screenplay-us.yaml`, `screenplay-a4.yaml` | Top level on purpose, so non-programmers can find them |
+| `fixtures/fountain/` | One `.fountain` per Fountain 1.1 guide section + expected `.json` element list | Parser golden files. Edit the JSON by hand; never regenerate it from the parser (see its README) |
+| `fixtures/layout/` | `<template id>/<name>.fountain` + expected `.txt` page picture; `templates/` holds test-only templates with short pages | Layout golden files |
+| `fixtures/sample-script.*` | An original sample script, its page pictures per template (`.txt`, snapshot), its PDFs (compared byte for byte) and `pdf-images/` (rasterised pages, compared by pixel) | End-to-end reference output |
+| `docs/` | This file, design, templates, deployment, ADRs, tour, how-to, known issues | |
+| `wrangler.jsonc`, `.github/workflows/` | Cloudflare Worker config; CI and deploy workflows | See [DEPLOYMENT.md](DEPLOYMENT.md) |
+
+The marketing site `pagework.dev` is a separate repository (`pagework-dev/website`): static HTML and CSS with its own README and DESIGN.md. Nothing in this repository depends on it.
+
+## How the main operations flow
+
+### 1. A keystroke
+
+This is the hot path, with a 16 ms budget (Part 2, Performance budgets). Everything here is incremental.
+
+1. CodeMirror receives the input. `typingInput` (`apps/web/src/editor/input.ts:40`) upper-cases it if the line is a character cue, and dispatches a transaction.
+2. Before the transaction is applied, the transaction filter `keepChosenTypes` (`apps/web/src/editor/intents.ts:126`) runs. It asks the incremental parser what the new text reads as (`updateParsed`, `editor/script.ts:40`, which calls `updateScript` in `packages/fountain/src/incremental.ts:128`). Then `normalise` (`editor/normalise.ts:83`) compares each re-parsed line with the element the writer chose for it (`intentResolver`, `intents.ts:98`) and adds or removes Fountain forcing markers (`.`, `!`, `@`, `>`, `~`) so the parser reads the chosen element. The marker changes are appended to the same transaction, so one undo removes both.
+3. The state field `scriptField` (`editor/script.ts:57`) updates the `ParsedScript`. `updateParsed` remembers its last call, so the parse done in step 2 is reused rather than repeated.
+4. The view updates. `linePlugin` (`editor/view.ts:343`) re-decorates only the changed lines in view: a line class per element (`pw-action`, `pw-character`…), hidden markers, emphasis, notes. `separatorField` (`view.ts:482`) hides the empty line between paragraphs. `suggestionField` (`editor/suggest.ts:116`) computes an inline autocomplete. Page edges are not recomputed; they are mapped through the edit.
+5. The update listener in `components/Editor.svelte` calls `textChanged()` (`lib/document.svelte.ts:103`), which marks the script changed and schedules a draft write, and `report()`, which updates `session` (current element, scene, page) for the toolbar and status bar.
+
+### 2. Counting pages after typing pauses
+
+1. The `pagination` view plugin (`editor/pagination.ts:15`) restarts a 300 ms timer on every change (`PAGINATION_DELAY_MS`).
+2. When it fires it calls `paginate(elements, template)` (`packages/layout/src/paginate.ts:64`). That calls `buildBlocks` (`layout/src/blocks.ts`) to turn elements into blocks, then places blocks on pages, splitting speeches with (MORE)/(CONT'D) by the template's rules, and adds page numbers and the title page.
+3. `pageMap` (`editor/pages.ts:140`) translates the page model's source points back into document positions (`positionOf`, `pages.ts:86`): where each page starts, the (MORE) and repeated cue at each break, and which cues get a (CONT'D) decoration.
+4. The map is dispatched as the `setPageMap` effect. `pageEdgeField` in `view.ts` draws page edges (page view) or "Page n" markers (reflow view); `linePlugin` rebuilds in view. The callback `onPages` updates the page count and scene list in `session`.
+
+The paginator runs on the main thread, not in a worker; on the reference 120-page script it takes about 90 ms with the CPU throttled 4×.
+
+### 3. Opening a file
+
+1. File › Open (`components/FileMenu.svelte`) or Ctrl/Cmd+O (`lib/shortcuts.ts`, handled in `App.svelte`) calls `openScript` (`lib/document.svelte.ts:200`).
+2. `readyToReplace` (`document.svelte.ts:183`) asks "Save the changes first?" through `doc.question`, which `components/SaveQuestion.svelte` shows as a modal dialog.
+3. `chooseScript` (`files/system.ts:75`) uses the File System Access API where the browser has it (so Save can write back to the same file), otherwise a hidden `<input type="file">`.
+4. `importScript` (`files/import.ts:20`) normalises line endings and strips typed continuation markers ([ADR 0011](adr/0011-continuation-markers-render-only.md)) with `removeContinuationMarkers` (`packages/fountain/src/import.ts:16`).
+5. `begin` (`document.svelte.ts:138`) calls `loadText` (`lib/editor-view.ts:24`), which reaches the `load` function registered by `Editor.svelte`: it replaces the CodeMirror state (fresh undo history) and re-applies the current template, layout and "Show Fountain" settings.
+
+Save and Save as (`document.svelte.ts:282`, `:287`) write through the file handle, or fall back to a download.
+
+### 4. Exporting a PDF
+
+In the browser: `exportPdf` (`lib/document.svelte.ts:339`) → `pdfOfScript` parses the current text → `makePdf` (`files/pdf.ts:28`) loads `@pagework/pdf` and the four font files on demand (a separate chunk, so it is not in the editor's JS budget) → `paginate` → `renderPdf` (`packages/pdf/src/render.ts:81`) → the bytes are saved through a file handle or a download. Print (`printScript`) builds the same PDF and opens the browser's print dialog on it in a hidden frame (`printPdf`, `files/pdf.ts:57`), so printed pages match exported ones.
+
+On the command line: `pnpm pagework export script.fountain --template screenplay-a4 -o out.pdf` → `run` (`apps/cli/src/main.ts:51`) → `exportPdf` (`apps/cli/src/export.ts:56`): strip markers, parse, read every YAML file under `templates/`, `resolveTemplate`, `paginate`, `renderPdf`, write the file.
+
+`renderPdf` embeds only the glyphs used (fontkit subsetting), with fixed subset tags and no dates, so the same script always gives the same bytes. Characters Courier Prime lacks print as `?` and are reported.
+
+### 5. Autosave and restore
+
+1. `textChanged` schedules the draft with `draftWriter` (`files/drafts.ts:122`): 250 ms after the last change, or at once when the page is hidden. The draft is built lazily (a function is passed), so the whole text isn't copied on each keystroke.
+2. The draft (`Draft`, `drafts.ts:7`) goes to IndexedDB (`indexedDbDrafts`, `drafts.ts:62`); only the newest 10 are kept. The status bar shows "Changes kept in this browser".
+3. On the next visit, `startDocument` (`document.svelte.ts:111`) opens IndexedDB and `draftToOffer` picks the newest draft with unsaved work; `components/NoticeBar.svelte` offers to restore it.
+4. Where IndexedDB fails (some private windows), an in-memory store stands in, the writer is told, and the browser warns before the tab closes.
+
+### 6. Templates reaching the browser
+
+At build time (and on file change in `pnpm dev`), `templatesPlugin` (`apps/web/build/templates.ts:41`) reads `templates/`, validates and resolves every non-base template, and serves them as JSON through the virtual module `virtual:pagework-templates` (typed in `apps/web/src/virtual.d.ts`). `lib/templates.ts` picks the default (US Letter for US, CA, MX and PH locales, A4 elsewhere). The browser never loads YAML or the schema validator.
+
+## Data models
+
+```
+Fountain text ──parse──▶ Element[] ──buildBlocks──▶ Block[] ──paginate──▶ PageModel ──renderPdf──▶ PDF
+                  ▲                     ▲                                    │
+             ParsedScript           Template ◀── resolveTemplate(YAML)       └──pageMap──▶ PageMap (editor)
+           (incremental)
+```
+
+| Type | Defined in | What it is |
+|---|---|---|
+| `Element` | `packages/fountain/src/elements.ts:120` | A union of 14 element types (`scene_heading`, `action`, `character`, `dialogue`, `parenthetical`, `lyrics`, `transition`, `centered`, `page_break`, `section`, `synopsis`, `note`, `boneyard`, `title_page`), told apart by `type`. Each has `lines: [first, last]` (1-based source lines). Text is `Span[]` (runs with `bold`/`italic`/`underline`) with Fountain syntax already removed. A `Character` has `name`, `extensions` (such as `V.O.`) and `dual` |
+| `ParsedScript` | `packages/fountain/src/incremental.ts:24` | The text, its lines and its elements, plus `reparsed` (which lines the last update re-read). This is what the editor keeps in `scriptField` |
+| `TemplateFile` / `Template` | `packages/templates/src/loader.ts`, `types.ts:84` | A template as written (YAML, lengths with units, `extends`), and as resolved (merged, every length in points, every element style filled in) |
+| `Block`, `Speech`, `RowGroup` | `packages/layout/src/blocks.ts` | Internal to layout: printable lines that don't yet have a page. A `Speech` keeps its cue separate so it can be repeated with (CONT'D) after a split |
+| `PageModel` → `Page` → `PageLine` | `packages/layout/src/model.ts` | The output: page size, font, and per page a list of lines with `x`, `y` (points from the top-left), `spans`, `role`, an optional `source` (`SourcePoint`: line and printed column) and an optional `marker` such as "(CONT'D)" |
+| `PageMap`, `PageBreak` | `apps/web/src/editor/pages.ts` | The page model translated to editor positions, for drawing page edges and the status bar |
+| `Pending`, `chosenTypes` | `apps/web/src/editor/intents.ts` | The element the writer chose for an empty line (Fountain can't store it until there is text), and the elements chosen in a transaction |
+| `Draft` | `apps/web/src/files/drafts.ts:7` | The safety copy in IndexedDB: id, text, file name, template id, unsaved flag, time |
+| `doc`, `session` | `apps/web/src/lib/document.svelte.ts:62`, `lib/session.svelte.ts:51` | Svelte reactive state: the file and save state, notices and questions (`doc`); template, scenes, page count, current element, view settings (`session`) |
+
+There is no database yet. The planned tables are in Part 2, Data model, and the first ones arrive with pull request 16 (see STATUS.md).
+
+## External dependencies
+
+Exact versions are pinned in each `package.json`; licences are in `THIRD_PARTY_NOTICES.md`. New dependencies need the maintainer's agreement first (AGENTS.md).
+
+| Dependency | Used by | Why it exists |
+|---|---|---|
+| `@codemirror/state`, `@codemirror/view`, `@codemirror/commands` | `apps/web` | The text editor ([ADR 0009](adr/0009-frontend.md)): plain-text editing with decorations suits Fountain as the source ([ADR 0004](adr/0004-fountain-as-source.md)), handles long documents and on-screen keyboards. `commands` gives undo history and the default keymap |
+| `svelte` | `apps/web` | The interface around the editor ([ADR 0009](adr/0009-frontend.md)); compiles to small direct DOM updates |
+| `pdf-lib` | `packages/pdf` | Writes PDF files, in Node and the browser |
+| `@pdf-lib/fontkit` | `packages/pdf` | Lets pdf-lib embed TrueType fonts as subsets |
+| `yaml` | `packages/templates` | Reads template files (YAML is friendlier to hand-edit than JSON, ADR 0007) |
+| `@cfworker/json-schema` | `packages/templates` | Validates template files against `schema.json`; small and runs anywhere |
+| Courier Prime (files, not a package) | `packages/pdf/fonts` | The script font, on screen and embedded in PDFs (SIL OFL) |
+| TypeScript, Vite, Vitest, `@sveltejs/vite-plugin-svelte`, `svelte-check` | dev | Type checking, the dev server and build, unit tests |
+| ESLint + `typescript-eslint`, Prettier + `prettier-plugin-svelte` | dev | Lint (strict, type-aware) and formatting |
+| `@playwright/test` | dev | Browser tests and performance budgets |
+| `@types/node` | dev | Node types for the CLI and build scripts only |
+| poppler (`pdftoppm`) | tests | Rasterises PDFs for the image comparison test (`apps/cli/test/pdf-images.test.ts`) |
+| Wrangler (run with `npx`, not installed) | deploy | Publishes `apps/web/dist` to the Cloudflare Worker `pagework-app` |
+
+Runtime requirements: Node 26 (`.node-version`, `engines`), pnpm 12 (`packageManager`). The TypeScript sources run directly under Node with type stripping, so the CLI has no build step; that is why `tsconfig.base.json` sets `erasableSyntaxOnly` (no enums, namespaces or parameter properties) and relative imports name the `.ts` file.
+
+# Part 2: The design
+
+The original architecture, kept as written. Not built yet: `apps/server`, `packages/fdx`, Yjs storage, accounts, teams, sharing, snapshots, the database. Built: the parser, templates, layout, PDF, and the browser editor working with local files.
 
 ## Overview
 
