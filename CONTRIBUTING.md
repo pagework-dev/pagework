@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for looking. Pagework is at the planning stage, so the most useful contributions right now are comments on the documents in `docs/`, especially from people who write or produce scripts.
+Thanks for looking. Pagework is at an early stage (see [STATUS.md](STATUS.md)), so the most useful contributions right now are comments on the documents in `docs/` and on how the editor behaves, especially from people who write or produce scripts. [docs/HOWTO.md](docs/HOWTO.md) explains how to run and test the code.
 
 ## Before you start
 

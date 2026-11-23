@@ -2,7 +2,7 @@
 
 Free, open-source software for writing screenplays and stage plays, that you can run on your own server.
 
-> **Status: planning.** There is nothing to install yet. This repository currently holds the design and architecture documents that the code will be built against. See [ROADMAP.md](ROADMAP.md) for what comes first.
+> **Status: early.** The browser editor (milestone 0.2) is live at https://app.pagework.dev, working with local files; the self-hosted server is being built (0.3). See [STATUS.md](STATUS.md) for where things stand and [ROADMAP.md](ROADMAP.md) for what comes next.
 
 ## What it is
 
@@ -43,7 +43,12 @@ Being upfront about that is deliberate. It also sets the bar: every change is re
 
 | Document | Covers |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the pieces fit: packages, data model, sync, deployment modes |
+| [STATUS.md](STATUS.md) | Where the project stands: what works, what's in flight, open decisions |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the pieces fit: the code as built, and the design it is built against |
+| [docs/TOUR.md](docs/TOUR.md) | A reading order for learning the code, with its TypeScript, Svelte and CodeMirror idioms explained |
+| [docs/HOWTO.md](docs/HOWTO.md) | Recipes for common changes, running the tests, and deploying |
+| [docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) | Fragile areas, dead code and missing tests, ranked by risk |
+| [AGENTS.md](AGENTS.md) | Rules and checks for AI coding tools (CLAUDE.md points to it) |
 | [docs/DESIGN.md](docs/DESIGN.md) | Interface design decisions and the reasons behind them |
 | [docs/TEMPLATES.md](docs/TEMPLATES.md) | The script template format, and how to write a new template |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | How the web app is deployed to app.pagework.dev |
