@@ -21,7 +21,8 @@ async function fetchFont(url: string): Promise<Uint8Array> {
 
 /**
  * The PDF of a script, made in the browser from the same page model the
- * editor shows. The PDF renderer (pdf-lib, about 190 KB compressed) and the
+ * editor shows. The PDF renderer (pdf-lib and fontkit: about 500 KB
+ * compressed, measured 2026-11-23) and the
  * fonts load only when the writer exports or prints, so they stay out of the
  * editor's bundle.
  */

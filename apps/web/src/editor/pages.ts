@@ -174,6 +174,9 @@ export function pageMap(
     const sourced = page.lines.filter(
       (l): l is PageLine & { source: SourcePoint } => l.source !== undefined,
     );
+    // A page can repeat text from an earlier page: the cue that comes back
+    // with (CONT'D) after a split speech points at the cue's original line.
+    // Only text past everything already placed can mark where this page starts.
     const fresh = sourced.filter(
       (l) => previousMax === null || compare(l.source, previousMax) > 0,
     );

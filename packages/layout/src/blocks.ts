@@ -141,6 +141,8 @@ function boxRows(
 ): RowGroup[] {
   const left = box.left + style.indent;
   const width = style.width ?? box.width - style.indent;
+  // The epsilon stops floating-point error dropping a character: a width
+  // that is exactly n characters can divide to n - 0.000…1 and floor to n - 1.
   const max = Math.floor(width / g.charWidth + 1e-9);
   const styled = styleSpans(style, content);
   return wrapSpans(styled.spans, max).map(({ spans, start }) => {

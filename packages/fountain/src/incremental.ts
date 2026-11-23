@@ -140,6 +140,9 @@ export function updateScript(prev: ParsedScript, edit: TextEdit): ParsedScript {
   }
   const insert = edit.insert.replace(/\r\n?/g, "\n");
   const source = prev.source.slice(0, from) + insert + prev.source.slice(to);
+  // The string literal is an invisible byte-order mark (U+FEFF). parseScript
+  // strips it, which shifts every offset by one, so the window arithmetic
+  // below would be wrong: parse everything instead.
   if (source.startsWith("﻿")) return parseScript(source);
 
   // Joining text can make a delimiter ("/" + "*"), so look one character

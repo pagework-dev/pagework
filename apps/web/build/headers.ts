@@ -35,7 +35,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
   "Cross-Origin-Opener-Policy": "same-origin",
 };
 
-/** Cloudflare Pages' _headers file (https://developers.cloudflare.com/pages/configuration/headers/). */
+/** A `_headers` file, the format Cloudflare's static assets read (Workers and Pages share it). */
 export function headersFile(): string {
   const all = Object.entries(SECURITY_HEADERS)
     .map(([name, value]) => `  ${name}: ${value}`)
@@ -55,7 +55,7 @@ export function headersFile(): string {
   ].join("\n");
 }
 
-/** Writes _headers into the build, and sends the same headers from `vite preview`, which the browser tests use. */
+/** Writes _headers into the build. `vite preview` sends the same headers through `preview.headers` in vite.config.ts. */
 export function headersPlugin(): Plugin {
   return {
     name: "pagework-headers",

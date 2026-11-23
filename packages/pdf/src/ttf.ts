@@ -1,7 +1,8 @@
 /**
- * Reads the few TrueType tables a PDF font descriptor needs. Courier Prime is
- * embedded whole as a simple TrueType font, so there is no subsetting and no
- * glyph data to touch: only names, metrics and the Unicode character map.
+ * Reads the few TrueType tables the renderer needs for placement: names,
+ * metrics (ascender, underline, advance widths) and the Unicode character
+ * map. Embedding and subsetting the glyphs is fontkit's job (render.ts);
+ * this file never touches glyph data.
  */
 
 export interface FontInfo {

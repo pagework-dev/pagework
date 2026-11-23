@@ -136,6 +136,8 @@
         rememberLayout(layout);
         host.classList.toggle("pw-reflow", layout === "reflow" && !source);
         host.classList.toggle("pw-source", source);
+        // elementEditing is the opposite of "Show Fountain", so equal values
+        // mean the editor is in the wrong mode and needs reconfiguring.
         if (
           view.state.facet(layoutFacet) !== layout ||
           view.state.facet(elementEditing) === source

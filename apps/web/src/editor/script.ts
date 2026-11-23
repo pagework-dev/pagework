@@ -26,6 +26,9 @@ export function coveringEdit(tr: Transaction): TextEdit | null {
   return { from: fromA, to: toA, insert: tr.newDoc.sliceString(fromB, toB) };
 }
 
+// Module-level, so shared by every EditorState in the page. That is safe
+// because a hit needs the very same `prev` object, but it assumes one editor
+// at a time is the common case; with several, it simply misses more often.
 let last: { prev: ParsedScript; edit: TextEdit; next: ParsedScript } | null =
   null;
 
